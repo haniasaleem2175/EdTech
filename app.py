@@ -1,0 +1,1183 @@
+"""EdTech - AI learning assistant built with Streamlit, Groq and YouTube."""
+
+import copy
+import html
+import io
+import json
+import os
+import re
+import time
+from datetime import datetime, timedelta, timezone
+
+import requests
+import streamlit as st
+from groq import Groq
+from gtts import gTTS
+from pypdf import PdfReader
+
+st.set_page_config(
+    page_title="EdTech | AI Learning Assistant",
+    page_icon="🎓",
+    layout="wide",
+)
+
+# ----------------------------------------------------------------------------
+# Configuration
+# ----------------------------------------------------------------------------
+DEFAULT_MODEL = "openai/gpt-oss-120b"  # Groq-hosted OpenAI open-weight model
+LEVELS = ["Beginner", "Intermediate", "Advanced"]
+DIFFICULTIES = ["Easy", "Medium", "Hard"]
+LANGUAGES = {
+    "English": "en",
+    "Urdu": "ur",
+    "Hindi": "hi",
+    "Arabic": "ar",
+    "Spanish": "es",
+    "French": "fr",
+    "German": "de",
+}
+MAX_INPUT_CHARS = 12000
+CHAT_CONTEXT_MESSAGES = 8  # how many recent follow-up messages the tutor remembers
+PKT = timezone(timedelta(hours=5))  # Asia/Karachi (UTC+05:00)
+
+LIGHT_THEME = {
+    "bg": "#F5F7FB",
+    "card": "#FFFFFF",
+    "text": "#1F2937",
+    "muted": "#6B7280",
+    "accent": "#4F46E5",
+    "accent2": "#06B6D4",
+    "border": "#E5E7EB",
+    "sidebar": "#EEF2FF",
+}
+DARK_THEME = {
+    "bg": "#0F172A",
+    "card": "#1E293B",
+    "text": "#E2E8F0",
+    "muted": "#94A3B8",
+    "accent": "#818CF8",
+    "accent2": "#22D3EE",
+    "border": "#334155",
+    "sidebar": "#111C33",
+}
+
+BASE_CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap');
+
+/* ---------- Base layout and theme ---------- */
+html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
+.stApp { background: var(--bg); }
+.stApp, .stApp p, .stApp li, .stApp label, .stApp h1, .stApp h2, .stApp h3, .stApp h4 { color: var(--text); }
+[data-testid="stSidebar"] { background: var(--sidebar); }
+[data-testid="stCaptionContainer"] { color: var(--muted) !important; }
+[data-testid="stVerticalBlockBorderWrapper"] > div { background: var(--card); border-radius: 16px; }
+input, textarea { background: var(--card) !important; color: var(--text) !important; }
+
+/* ---------- Components ---------- */
+.hero {
+    background: linear-gradient(135deg, var(--accent), var(--accent2), var(--accent));
+    background-size: 200% 200%;
+    border-radius: 18px; padding: 1.4rem 1.6rem; margin-bottom: 1.2rem;
+    box-shadow: 0 8px 24px rgba(79, 70, 229, 0.25);
+}
+.hero h1 { color: #FFFFFF !important; font-size: 2rem; margin: 0 0 0.25rem 0; }
+.hero p { color: #EEF2FF !important; margin: 0; }
+.badge {
+    display: inline-block; padding: 0.2rem 0.7rem; border-radius: 999px;
+    background: var(--accent); color: #FFFFFF !important; font-size: 0.8rem; font-weight: 600;
+}
+.card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 1rem 1.2rem; margin-bottom: 0.8rem; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06);
+    color: var(--text);
+}
+.vid-thumb { overflow: hidden; border-radius: 12px; }
+.vid-thumb img { display: block; width: 100%; border-radius: 12px; }
+.vid-title { font-size: 1rem; margin: 0.6rem 0 0 0; color: var(--text); }
+.score-value { font-size: 3rem; font-weight: 800; color: var(--accent); }
+.empty {
+    border: 2px dashed var(--border); border-radius: 16px; padding: 1.5rem;
+    text-align: center; color: var(--muted);
+}
+.stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {
+    background: var(--accent); border: none; border-radius: 10px; color: #FFFFFF;
+}
+
+/* Flip flashcards: hover (or keyboard focus) turns the card over */
+.flip-card { perspective: 1000px; height: 150px; margin-bottom: 0.8rem; }
+.flip-inner {
+    position: relative; width: 100%; height: 100%;
+    transition: transform 0.6s ease; transform-style: preserve-3d;
+}
+.flip-card:hover .flip-inner, .flip-card:focus-within .flip-inner { transform: rotateY(180deg); }
+.flip-front, .flip-back {
+    position: absolute; inset: 0; border-radius: 16px; padding: 1rem;
+    display: flex; align-items: center; justify-content: center; text-align: center;
+    backface-visibility: hidden; -webkit-backface-visibility: hidden;
+}
+.flip-front { background: var(--card); border: 1px solid var(--border); color: var(--text); font-weight: 600; }
+.flip-back {
+    background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #FFFFFF;
+    transform: rotateY(180deg); font-weight: 500;
+}
+
+/* ---------- Animations ---------- */
+@keyframes fadeSlideUp {
+    from { opacity: 0; transform: translateY(12px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+@keyframes gradientShift {
+    0% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+    100% { background-position: 0% 50%; }
+}
+@keyframes popIn {
+    0% { opacity: 0; transform: scale(0.92); }
+    60% { opacity: 1; transform: scale(1.02); }
+    100% { transform: scale(1); }
+}
+@keyframes scoreBounce {
+    0% { opacity: 0; transform: scale(0.6); }
+    70% { opacity: 1; transform: scale(1.12); }
+    100% { transform: scale(1); }
+}
+@keyframes shimmer {
+    0% { background-position: -200% 0; }
+    100% { background-position: 200% 0; }
+}
+
+.hero { animation: fadeSlideUp 0.5s ease-out both, gradientShift 8s ease infinite; }
+.card {
+    animation: fadeSlideUp 0.4s ease-out both;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+.card:hover { transform: translateY(-3px); box-shadow: 0 10px 24px rgba(0, 0, 0, 0.12); }
+.card:hover .vid-thumb img { transform: scale(1.03); }
+.vid-thumb img { transition: transform 0.25s ease; }
+.empty { animation: fadeSlideUp 0.4s ease-out both; }
+[data-testid="stAlert"] { animation: popIn 0.35s ease-out both; }
+[data-testid="stChatMessage"] { animation: fadeSlideUp 0.35s ease-out both; }
+[data-testid="stToast"] { animation: popIn 0.35s ease-out both; }
+.score-value { animation: scoreBounce 0.6s ease-out both; }
+.flip-card { animation: fadeSlideUp 0.4s ease-out both; }
+
+.stButton > button {
+    transition: transform 0.12s ease, filter 0.2s ease, box-shadow 0.2s ease;
+}
+.stButton > button:hover { transform: translateY(-1px); filter: brightness(1.06); }
+.stButton > button:active { transform: scale(0.97); }
+
+[data-testid="stProgress"] > div > div > div {
+    background-image: linear-gradient(90deg, var(--accent), var(--accent2), var(--accent));
+    background-size: 200% 100%;
+    animation: shimmer 2s linear infinite;
+}
+
+@media (max-width: 768px) {
+    .hero h1 { font-size: 1.5rem; }
+    .hero { padding: 1rem; }
+    .flip-card { height: 130px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation: none !important;
+        transition: none !important;
+    }
+}
+"""
+
+
+# ----------------------------------------------------------------------------
+# Helpers: secrets, theme, state
+# ----------------------------------------------------------------------------
+def get_secret(name, default=None):
+    """Read from Streamlit secrets first, then environment variables."""
+    try:
+        if name in st.secrets:
+            return st.secrets[name]
+    except Exception:
+        pass
+    return os.getenv(name, default)
+
+
+def inject_css(dark):
+    theme = DARK_THEME if dark else LIGHT_THEME
+    variables = "".join(f"--{key}: {value};" for key, value in theme.items())
+    st.markdown(f"<style>:root{{{variables}}}{BASE_CSS}</style>", unsafe_allow_html=True)
+
+
+def init_state():
+    defaults = {
+        "active_topic": "",
+        "active_level": "",
+        "explanation": "",
+        "videos": [],
+        "video_error": None,
+        "summary": "",
+        "chat": [],
+        "suggestions": [],
+        "pending_q": None,
+        "pending_topic": None,
+        "understood": [],
+        "feedback_seen": None,
+        "sum_result": "",
+        "history": [],
+        "scores": [],
+        "quiz": None,
+    }
+    for key, value in defaults.items():
+        if key not in st.session_state:
+            st.session_state[key] = copy.deepcopy(value)
+
+
+def now_pkt():
+    return datetime.now(PKT).strftime("%d %b %Y, %I:%M %p")
+
+
+def add_history(topic, level):
+    st.session_state.history.append({"Topic": topic, "Level": level, "When": now_pkt()})
+
+
+def render_header(title, subtitle):
+    st.markdown(
+        f'<div class="hero"><h1>{html.escape(title)}</h1><p>{html.escape(subtitle)}</p></div>',
+        unsafe_allow_html=True,
+    )
+
+
+def render_empty(message):
+    st.markdown(f'<div class="empty">💡 {message}</div>', unsafe_allow_html=True)
+
+
+# ----------------------------------------------------------------------------
+# AI engine (Groq)
+# ----------------------------------------------------------------------------
+def get_groq_client():
+    api_key = get_secret("GROQ_API_KEY")
+    if not api_key:
+        raise RuntimeError("GROQ_API_KEY is missing. Add it to your Streamlit secrets or environment.")
+    return Groq(api_key=api_key)
+
+
+def call_llm_messages(messages, json_mode=False, temperature=0.4, max_tokens=2000):
+    """Send a chat message list to Groq with retries. Raises RuntimeError with a friendly message."""
+    client = get_groq_client()
+    kwargs = {
+        "model": get_secret("GROQ_MODEL", DEFAULT_MODEL),
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }
+    if json_mode:
+        kwargs["response_format"] = {"type": "json_object"}
+
+    last_error = None
+    for attempt in range(3):
+        try:
+            response = client.chat.completions.create(**kwargs)
+            content = (response.choices[0].message.content or "").strip()
+            if not content:
+                raise ValueError("Empty response from model.")
+            return content
+        except Exception as exc:  # SDK exceptions carry an HTTP status_code when available
+            status = getattr(exc, "status_code", None)
+            if status in (401, 403):
+                raise RuntimeError("Groq rejected the API key. Check GROQ_API_KEY.") from exc
+            if status == 400 and "response_format" in kwargs:
+                kwargs.pop("response_format")  # model may not support JSON mode; parse text instead
+            last_error = exc
+            if attempt < 2:
+                time.sleep(2 ** (attempt + 1))
+
+    if getattr(last_error, "status_code", None) == 429:
+        raise RuntimeError("Groq rate limit reached. Please wait a minute and try again.")
+    raise RuntimeError("The AI service is unavailable right now. Please try again shortly.") from last_error
+
+
+def call_llm(system_prompt, user_prompt, json_mode=False, temperature=0.4, max_tokens=2000):
+    messages = [
+        {"role": "system", "content": system_prompt},
+        {"role": "user", "content": user_prompt},
+    ]
+    return call_llm_messages(messages, json_mode=json_mode, temperature=temperature, max_tokens=max_tokens)
+
+
+def extract_json(raw):
+    """Parse JSON from model output, tolerating extra text around it."""
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", raw, re.DOTALL)
+        if match:
+            try:
+                return json.loads(match.group(0))
+            except json.JSONDecodeError:
+                return None
+        return None
+
+
+def call_json(system_prompt, user_prompt, max_tokens=900, temperature=0.4):
+    """Call the model in JSON mode and return a validated dict, or raise RuntimeError."""
+    raw = call_llm(system_prompt, user_prompt, json_mode=True, temperature=temperature, max_tokens=max_tokens)
+    data = extract_json(raw)
+    if not isinstance(data, dict):
+        raise RuntimeError("The AI returned an unexpected format. Please try again.")
+    return data
+
+
+def clean_pairs(items, keys):
+    """Keep only dict items where every required key has text."""
+    cleaned = []
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict) and all(str(item.get(k, "")).strip() for k in keys):
+            cleaned.append({k: str(item[k]).strip() for k in keys})
+    return cleaned
+
+
+def clean_strings(items):
+    if not isinstance(items, list):
+        return []
+    return [str(item).strip() for item in items if str(item).strip()]
+
+
+def parse_quiz(raw):
+    """Validate quiz JSON and keep only well-formed questions."""
+    data = extract_json(raw)
+    items = data.get("questions", []) if isinstance(data, dict) else []
+    valid = []
+    for item in items:
+        try:
+            question = str(item["question"]).strip()
+            options = [str(opt).strip() for opt in item["options"]]
+            answer_index = int(item["answer_index"])
+            explanation = str(item.get("explanation", "")).strip()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if (
+            not question
+            or len(options) != 4
+            or len(set(options)) != 4
+            or any(not opt for opt in options)
+            or not 0 <= answer_index <= 3
+        ):
+            continue
+        valid.append({
+            "question": question,
+            "options": options,
+            "answer_index": answer_index,
+            "explanation": explanation or "No explanation provided.",
+        })
+    return valid
+
+
+TUTOR_SYSTEM = (
+    "You are a patient, friendly tutor. A student is following a lesson and may not understand part of it. "
+    "Answer their question using the lesson as your main context. If they seem confused, simplify, use "
+    "everyday analogies, and check understanding with a short question at the end. Use Markdown. "
+    "Keep answers under 250 words. Never invent facts that contradict the lesson."
+)
+
+# Plain JSON shape hints (kept out of f-strings on purpose, so braces stay literal).
+SHAPE_TERMS = '{"terms": [{"term": "...", "definition": "..."}]}'
+SHAPE_CARDS = '{"cards": [{"front": "...", "back": "..."}]}'
+SHAPE_TOPICS = '{"topics": ["...", "...", "...", "..."]}'
+SHAPE_QUESTIONS = '{"questions": ["...", "...", "..."]}'
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=100)
+def explain_topic(topic, level):
+    system = (
+        "You are an expert teacher. You explain topics clearly, accurately and in a structured way. "
+        "Never invent facts."
+    )
+    user = (
+        f"Explain the topic '{topic}' for a {level} learner. Use exactly these Markdown sections:\n"
+        "## Introduction (2-3 sentences)\n"
+        "## Key Concepts (bullet points)\n"
+        "## Examples (at least two, concrete)\n"
+        "## Summary (3-4 sentences)\n"
+        "Keep it under 600 words."
+    )
+    return call_llm(system, user, max_tokens=1800)
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=100)
+def summarize_text(text):
+    system = "You write precise, faithful summaries. You never add information that is not in the text."
+    user = (
+        "Summarize the text below in exactly 5 concise bullet points. "
+        "Start each bullet with '- '. Output only the bullets.\n\n"
+        f"TEXT:\n{text}"
+    )
+    return call_llm(system, user, temperature=0.2, max_tokens=700)
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=50)
+def generate_quiz(topic, difficulty, count):
+    schema = (
+        '{"questions": [{"question": "...", "options": ["...", "...", "...", "..."], '
+        '"answer_index": 0, "explanation": "..."}]}'
+    )
+    system = "You create accurate multiple-choice quizzes. You respond only with valid JSON."
+    user = (
+        f'Create {count} multiple-choice questions about "{topic}" at {difficulty} difficulty. '
+        f"Return only JSON in this exact shape: {schema}. "
+        "Rules: exactly 4 options per question; answer_index is 0, 1, 2 or 3 and points to the single "
+        "correct option; all options must be distinct; explanation is one or two sentences."
+    )
+    raw = call_llm(system, user, json_mode=True, temperature=0.5, max_tokens=3000)
+    questions = parse_quiz(raw)
+    if not questions:
+        raise RuntimeError("Could not build a valid quiz for this topic. Please try again.")
+    return questions[:count]
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=100)
+def generate_key_terms(topic, level):
+    system = "You are a precise teacher who writes clear, accurate glossaries."
+    user = (
+        f"List the 6 to 8 most important key terms for '{topic}' at a {level} level. "
+        "Each definition must be one clear sentence. Return only JSON in this shape: " + SHAPE_TERMS
+    )
+    data = call_json(system, user, max_tokens=900)
+    return clean_pairs(data.get("terms", []), ("term", "definition"))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=100)
+def generate_flashcards(topic, level):
+    system = "You create effective study flashcards."
+    user = (
+        f"Create 8 flashcards for '{topic}' at a {level} level. The front is a short question or term. "
+        "The back is a concise answer of one or two sentences. Return only JSON in this shape: " + SHAPE_CARDS
+    )
+    data = call_json(system, user, max_tokens=1200)
+    return clean_pairs(data.get("cards", []), ("front", "back"))
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=100)
+def generate_related_topics(topic, level):
+    system = "You plan sensible learning paths."
+    user = (
+        f"Suggest 4 related topics a {level} learner should study next after '{topic}'. "
+        "Keep each name under 5 words. Return only JSON in this shape: " + SHAPE_TOPICS
+    )
+    data = call_json(system, user, max_tokens=300)
+    return clean_strings(data.get("topics", []))[:4]
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=100)
+def generate_starter_questions(topic, level):
+    system = "You suggest helpful questions students ask after reading a lesson."
+    user = (
+        f"A {level} learner just read an explanation of '{topic}'. Suggest 3 short follow-up questions "
+        "they could ask next to understand it better. Return only JSON in this shape: " + SHAPE_QUESTIONS
+    )
+    data = call_json(system, user, max_tokens=300, temperature=0.6)
+    return clean_strings(data.get("questions", []))[:3]
+
+
+def suggest_followups(topic, question, answer):
+    """Suggest related questions after each tutor answer."""
+    system = "You suggest helpful follow-up questions for students."
+    user = (
+        f"Topic: {topic}\nThe student asked: {question}\nThe tutor answered: {answer[:1200]}\n\n"
+        "Suggest 3 short related questions the student could ask next to understand this better. "
+        "Return only JSON in this shape: " + SHAPE_QUESTIONS
+    )
+    data = call_json(system, user, max_tokens=300, temperature=0.6)
+    return clean_strings(data.get("questions", []))[:3]
+
+
+def ask_followup(question):
+    """Answer a follow-up question in the context of the current lesson, keeping chat memory."""
+    question = question.strip()
+    if not question:
+        return
+    st.session_state.chat.append({"role": "user", "content": question})
+
+    lesson = st.session_state.explanation[:MAX_INPUT_CHARS]
+    messages = [{
+        "role": "system",
+        "content": f"{TUTOR_SYSTEM}\n\nTOPIC: {st.session_state.active_topic}\n"
+                   f"LEVEL: {st.session_state.active_level}\n\nLESSON:\n{lesson}",
+    }]
+    messages += st.session_state.chat[-CHAT_CONTEXT_MESSAGES:]
+
+    with st.spinner("Thinking..."):
+        try:
+            answer = call_llm_messages(messages, temperature=0.4, max_tokens=800)
+        except RuntimeError as exc:
+            st.session_state.chat.pop()  # drop the unanswered question so the user can retry
+            st.error(str(exc))
+            return
+
+    st.session_state.chat.append({"role": "assistant", "content": answer})
+    try:
+        st.session_state.suggestions = suggest_followups(st.session_state.active_topic, question, answer)
+    except RuntimeError:
+        st.session_state.suggestions = []  # suggestions are optional; the answer still shows
+    st.toast("Tutor answered your question", icon="💬")
+
+
+def explain_question(question, options, correct_option, topic):
+    """Explain a quiz answer more deeply when the student is still confused."""
+    user = (
+        f"Topic: {topic}\n"
+        f"Question: {question}\n"
+        f"Options: {', '.join(options)}\n"
+        f"Correct answer: {correct_option}\n\n"
+        "The student is still confused. Explain why the correct answer is right, why the common wrong "
+        "options are wrong, and give one simple analogy. Keep it under 200 words."
+    )
+    return call_llm(TUTOR_SYSTEM, user, temperature=0.4, max_tokens=500)
+
+
+# ----------------------------------------------------------------------------
+# YouTube, PDF, text-to-speech
+# ----------------------------------------------------------------------------
+@st.cache_data(ttl=21600, show_spinner=False, max_entries=100)
+def search_videos(topic, max_results=5):
+    """Fetch relevant YouTube videos. Each search costs ~100 quota units, so results are cached."""
+    api_key = get_secret("YOUTUBE_API_KEY")
+    if not api_key:
+        raise RuntimeError("YOUTUBE_API_KEY is missing, so video recommendations are unavailable.")
+
+    params = {
+        "part": "snippet",
+        "q": f"{topic} explained",
+        "type": "video",
+        "maxResults": max_results,
+        "safeSearch": "strict",
+        "videoEmbeddable": "true",
+        "key": api_key,
+    }
+    try:
+        response = requests.get("https://www.googleapis.com/youtube/v3/search", params=params, timeout=15)
+    except requests.RequestException as exc:
+        raise RuntimeError("Could not reach YouTube. Check your connection and try again.") from exc
+
+    if response.status_code == 403:
+        raise RuntimeError("YouTube quota is used up or the API key is restricted. Try again later.")
+    if response.status_code != 200:
+        raise RuntimeError(f"YouTube returned an error (HTTP {response.status_code}).")
+
+    videos = []
+    for item in response.json().get("items", []):
+        video_id = item.get("id", {}).get("videoId")
+        if not video_id:
+            continue
+        snippet = item.get("snippet", {})
+        thumbs = snippet.get("thumbnails", {})
+        thumbnail = (thumbs.get("medium") or thumbs.get("default") or {}).get("url", "")
+        videos.append({
+            "title": html.unescape(snippet.get("title", "Untitled")),
+            "channel": html.unescape(snippet.get("channelTitle", "")),
+            "thumbnail": thumbnail,
+            "url": f"https://www.youtube.com/watch?v={video_id}",
+        })
+    return videos
+
+
+def extract_pdf_text(uploaded_file):
+    reader = PdfReader(io.BytesIO(uploaded_file.getvalue()))
+    pages = [page.extract_text() or "" for page in reader.pages]
+    return "\n".join(pages).strip()
+
+
+def clean_for_speech(text):
+    text = re.sub(r"[#*_`>|]+", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:4000]  # keep audio generation fast and reliable
+
+
+@st.cache_data(ttl=3600, show_spinner=False, max_entries=50)
+def text_to_speech(text, lang_code):
+    spoken = clean_for_speech(text)
+    buffer = io.BytesIO()
+    gTTS(text=spoken, lang=lang_code).write_to_fp(buffer)
+    return buffer.getvalue()
+
+
+# ----------------------------------------------------------------------------
+# Reusable UI pieces
+# ----------------------------------------------------------------------------
+def render_audio(sources, key):
+    """Let the user pick a text source and language, then play and download the audio."""
+    sources = {label: text for label, text in sources.items() if text}
+    if not sources:
+        render_empty("Nothing to read yet. Generate an explanation or summary first.")
+        return
+
+    col_source, col_lang = st.columns(2)
+    source = col_source.selectbox("Read aloud", list(sources), key=f"{key}_src")
+    language = col_lang.selectbox("Language", list(LANGUAGES), key=f"{key}_lang")
+
+    if st.button("🔊 Listen", type="primary", key=f"{key}_btn"):
+        with st.spinner("Generating audio..."):
+            try:
+                st.session_state[f"{key}_audio"] = text_to_speech(sources[source], LANGUAGES[language])
+                st.toast("Audio is ready", icon="🔊")
+            except Exception:
+                st.error("Could not generate audio. Check your internet connection and try again.")
+
+    audio = st.session_state.get(f"{key}_audio")
+    if audio:
+        st.audio(audio, format="audio/mp3")
+        st.download_button(
+            "⬇️ Download MP3",
+            data=audio,
+            file_name="edtech_audio.mp3",
+            mime="audio/mpeg",
+            key=f"{key}_dl",
+        )
+
+
+# ----------------------------------------------------------------------------
+# Page: Learn
+# ----------------------------------------------------------------------------
+def run_explanation(topic, level):
+    st.session_state.video_error = None
+    with st.spinner("Writing your explanation..."):
+        try:
+            explanation = explain_topic(topic, level)
+        except RuntimeError as exc:
+            st.error(str(exc))
+            return
+        videos = []
+        try:
+            videos = search_videos(topic)
+        except RuntimeError as exc:
+            st.session_state.video_error = str(exc)
+        try:
+            starters = generate_starter_questions(topic, level)
+        except RuntimeError:
+            starters = []
+
+    st.session_state.active_topic = topic
+    st.session_state.active_level = level
+    st.session_state.explanation = explanation
+    st.session_state.videos = videos
+    st.session_state.summary = ""
+    st.session_state.chat = []  # new topic, new conversation
+    st.session_state.suggestions = starters
+    add_history(topic, level)
+    st.toast("Explanation is ready", icon="✅")
+
+
+def render_video_card(video):
+    thumb = ""
+    if video["thumbnail"]:
+        thumb = f'<img src="{html.escape(video["thumbnail"])}" alt="" />'
+    st.markdown(
+        f'<div class="card"><div class="vid-thumb">{thumb}</div>'
+        f'<h4 class="vid-title">{html.escape(video["title"])}</h4></div>',
+        unsafe_allow_html=True,
+    )
+    st.caption(video["channel"])
+    st.link_button("▶ Watch on YouTube", video["url"])
+
+
+def render_videos():
+    if st.session_state.video_error:
+        st.info(st.session_state.video_error)
+        return
+    videos = st.session_state.videos
+    if not videos:
+        render_empty("No videos found for this topic.")
+        return
+
+    st.markdown("#### ⭐ Top pick")
+    st.video(videos[0]["url"])
+
+    st.markdown("#### More videos")
+    rest = videos[1:]
+    for start in range(0, len(rest), 2):
+        cols = st.columns(2)
+        for col, video in zip(cols, rest[start:start + 2]):
+            with col:
+                render_video_card(video)
+
+
+def render_key_terms():
+    try:
+        with st.spinner("Building key terms..."):
+            terms = generate_key_terms(st.session_state.active_topic, st.session_state.active_level)
+    except RuntimeError as exc:
+        st.error(str(exc))
+        return
+    if not terms:
+        render_empty("No key terms were generated. Try another topic.")
+        return
+    for item in terms:
+        st.markdown(
+            f'<div class="card"><strong>{html.escape(item["term"])}</strong><br>'
+            f'{html.escape(item["definition"])}</div>',
+            unsafe_allow_html=True,
+        )
+
+
+def render_flashcards():
+    try:
+        with st.spinner("Creating flashcards..."):
+            cards = generate_flashcards(st.session_state.active_topic, st.session_state.active_level)
+    except RuntimeError as exc:
+        st.error(str(exc))
+        return
+    if not cards:
+        render_empty("No flashcards were generated. Try another topic.")
+        return
+
+    st.caption("Hover over a card (or tab to it) to flip it and see the answer.")
+    cols = st.columns(2)
+    for index, card in enumerate(cards):
+        with cols[index % 2]:
+            st.markdown(
+                f'<div class="flip-card" tabindex="0"><div class="flip-inner">'
+                f'<div class="flip-front">{html.escape(card["front"])}</div>'
+                f'<div class="flip-back">{html.escape(card["back"])}</div>'
+                f"</div></div>",
+                unsafe_allow_html=True,
+            )
+
+
+def render_related_topics():
+    st.markdown("#### 🧭 Learn next")
+    try:
+        with st.spinner("Finding related topics..."):
+            topics = generate_related_topics(st.session_state.active_topic, st.session_state.active_level)
+    except RuntimeError as exc:
+        st.caption(str(exc))
+        return
+    if not topics:
+        return
+    cols = st.columns(len(topics))
+    for index, (col, topic) in enumerate(zip(cols, topics)):
+        with col:
+            if st.button(topic, key=f"related_{index}_{topic}", use_container_width=True):
+                st.session_state.pending_topic = topic
+                st.rerun()
+
+
+def render_learn_summary():
+    st.caption("A five-point summary of the explanation.")
+    if st.button("Generate 5-point summary", type="primary", key="learn_sum_btn"):
+        with st.spinner("Summarizing..."):
+            try:
+                st.session_state.summary = summarize_text(st.session_state.explanation[:MAX_INPUT_CHARS])
+                st.toast("Summary is ready", icon="📝")
+            except RuntimeError as exc:
+                st.error(str(exc))
+    if st.session_state.summary:
+        with st.container(border=True):
+            st.markdown(st.session_state.summary)
+
+
+def render_followup():
+    """Follow-up tutor: quick help, free-text questions, suggested next questions and chat history."""
+    # Handle questions queued by buttons on the previous interaction.
+    if st.session_state.pending_q:
+        pending = st.session_state.pending_q
+        st.session_state.pending_q = None
+        ask_followup(pending)
+
+    st.markdown("#### 💬 Still confused? Ask a follow-up")
+    st.caption("Ask anything about this topic. The tutor answers using this lesson as context.")
+
+    quick_prompts = {
+        "🔁 Explain more simply": "Explain this again in much simpler words, using an everyday analogy.",
+        "🌍 Real-life example": "Give one clear real-life example of this topic and walk through it step by step.",
+        "🪜 Step by step": "Break this topic down into small numbered steps I can follow.",
+    }
+    cols = st.columns(len(quick_prompts))
+    for index, (col, (label, prompt)) in enumerate(zip(cols, quick_prompts.items())):
+        with col:
+            if st.button(label, key=f"quick_{index}", use_container_width=True):
+                st.session_state.pending_q = prompt
+                st.rerun()
+
+    # Placeholder so the conversation appears above the input box after processing.
+    chat_box = st.container()
+
+    with st.form("followup_form", clear_on_submit=True):
+        question = st.text_input(
+            "Your question",
+            placeholder="e.g. Why does this step matter?",
+            max_chars=300,
+        )
+        submitted = st.form_submit_button("Ask", type="primary")
+
+    if submitted:
+        if question.strip():
+            ask_followup(question)
+        else:
+            st.warning("Please type a question first.")
+
+    with chat_box:
+        for message in st.session_state.chat:
+            with st.chat_message(message["role"]):
+                st.markdown(message["content"])
+
+        if st.session_state.suggestions:
+            st.markdown("**💡 You can also ask:**")
+            for index, suggestion in enumerate(st.session_state.suggestions):
+                if st.button(suggestion, key=f"sugg_{index}_{len(st.session_state.chat)}", use_container_width=True):
+                    st.session_state.pending_q = suggestion
+                    st.rerun()
+
+        if st.session_state.chat:
+            if st.button("Clear conversation", key="clear_chat"):
+                st.session_state.chat = []
+                st.rerun()
+
+
+def render_learn():
+    render_header("Learn anything", "Type a topic, choose your level, and get a clear, structured explanation.")
+
+    # Handle a related-topic click from the previous interaction.
+    if st.session_state.pending_topic:
+        next_topic = st.session_state.pending_topic
+        st.session_state.pending_topic = None
+        run_explanation(next_topic, st.session_state.active_level or LEVELS[0])
+
+    with st.form("learn_form"):
+        col_topic, col_level = st.columns([3, 1])
+        topic = col_topic.text_input("Topic", placeholder="e.g. Photosynthesis", max_chars=100)
+        level = col_level.selectbox("Level", LEVELS)
+        submitted = st.form_submit_button("Explain topic", type="primary")
+
+    if submitted:
+        if topic.strip():
+            run_explanation(topic.strip(), level)
+        else:
+            st.warning("Please enter a topic first.")
+
+    if not st.session_state.active_topic:
+        render_empty("Your explanation, learning tools, videos, summary and audio will appear here.")
+        return
+
+    current = st.session_state.active_topic
+    tab_explain, tab_terms, tab_cards, tab_videos, tab_summary, tab_audio = st.tabs(
+        ["📖 Explanation", "🧠 Key Terms", "🃏 Flashcards", "🎥 Videos", "📝 Summary", "🔊 Audio"]
+    )
+
+    with tab_explain:
+        st.markdown(f'<span class="badge">{st.session_state.active_level}</span>', unsafe_allow_html=True)
+
+        # "I understand" tracking
+        understood_list = st.session_state.understood
+        checked = st.checkbox(
+            "✅ I understand this topic",
+            value=current in understood_list,
+            key=f"understood_{current}",
+        )
+        if checked and current not in understood_list:
+            understood_list.append(current)
+            st.toast(f"Marked '{current}' as understood", icon="🎉")
+        elif not checked and current in understood_list:
+            understood_list.remove(current)
+
+        with st.container(border=True):
+            st.markdown(st.session_state.explanation)
+
+        # Feedback on the explanation
+        feedback = st.feedback("thumbs", key=f"feedback_{current}")
+        if feedback is not None and st.session_state.feedback_seen != f"{current}:{feedback}":
+            st.session_state.feedback_seen = f"{current}:{feedback}"
+            st.toast("Thanks for your feedback!", icon="🙏")
+
+        render_related_topics()
+        render_followup()
+
+    with tab_terms:
+        render_key_terms()
+    with tab_cards:
+        render_flashcards()
+    with tab_videos:
+        render_videos()
+    with tab_summary:
+        render_learn_summary()
+    with tab_audio:
+        render_audio(
+            {"Explanation": st.session_state.explanation, "Summary": st.session_state.summary},
+            key="learn_audio",
+        )
+
+
+# ----------------------------------------------------------------------------
+# Page: Summarize
+# ----------------------------------------------------------------------------
+def run_summary(text):
+    if len(text) > MAX_INPUT_CHARS:
+        st.info(f"Long input: only the first {MAX_INPUT_CHARS:,} characters will be summarized.")
+    with st.spinner("Summarizing..."):
+        try:
+            st.session_state.sum_result = summarize_text(text[:MAX_INPUT_CHARS])
+            st.toast("Summary is ready", icon="📝")
+        except RuntimeError as exc:
+            st.session_state.sum_result = ""
+            st.error(str(exc))
+
+
+def render_summarize():
+    render_header("Summarize", "Paste any article, notes or chapter, or upload a PDF, and get five key points.")
+
+    tab_text, tab_pdf = st.tabs(["✏️ Paste text", "📄 Upload PDF"])
+
+    with tab_text:
+        text = st.text_area(
+            "Your text",
+            height=220,
+            placeholder="Paste at least a few sentences here...",
+            key="sum_input",
+        )
+        if st.button("Summarize text", type="primary", key="sum_text_btn"):
+            if len(text.strip()) < 80:
+                st.warning("Please paste at least 80 characters of text.")
+            else:
+                run_summary(text.strip())
+
+    with tab_pdf:
+        pdf = st.file_uploader("Upload a PDF", type=["pdf"], key="sum_pdf")
+        if st.button("Summarize PDF", type="primary", key="sum_pdf_btn", disabled=pdf is None):
+            try:
+                pdf_text = extract_pdf_text(pdf)
+            except Exception:
+                st.error("Could not read this PDF. It may be encrypted or damaged.")
+            else:
+                if len(pdf_text) < 80:
+                    st.warning("No readable text found. Scanned PDFs need OCR before they can be summarized.")
+                else:
+                    run_summary(pdf_text)
+
+    if st.session_state.sum_result:
+        st.subheader("Summary")
+        with st.container(border=True):
+            st.markdown(st.session_state.sum_result)
+        render_audio({"Summary": st.session_state.sum_result}, key="sum_audio")
+
+
+# ----------------------------------------------------------------------------
+# Page: Quiz
+# ----------------------------------------------------------------------------
+def render_question(quiz):
+    index = quiz["index"]
+    question = quiz["questions"][index]
+    total = len(quiz["questions"])
+
+    st.progress(index / total, text=f"Question {index + 1} of {total}")
+    with st.container(border=True):
+        st.markdown(f"### {question['question']}")
+
+        if not quiz["revealed"]:
+            choice = st.radio(
+                "Choose one",
+                options=range(4),
+                format_func=lambda k: question["options"][k],
+                index=None,
+                key=f"choice_{index}",
+            )
+            if st.button("Check answer", type="primary", disabled=choice is None, key=f"check_{index}"):
+                quiz["answers"].append(choice)
+                quiz["revealed"] = True
+                st.rerun()
+        else:
+            chosen = quiz["answers"][-1]
+            correct = question["answer_index"]
+            for option_index, option in enumerate(question["options"]):
+                if option_index == correct:
+                    st.success(f"✅ {option}")
+                elif option_index == chosen:
+                    st.error(f"❌ {option}")
+                else:
+                    st.markdown(f"- {option}")
+
+            if chosen == correct:
+                st.success("Correct!")
+            else:
+                st.error(f"Not quite. The correct answer is: {question['options'][correct]}")
+            st.info(question["explanation"])
+
+            # Deeper follow-up explanation for this question, generated on demand.
+            deep = quiz["deep"].get(str(index))
+            if deep is None and st.button("🤔 Still not clear? Explain more", key=f"why_{index}"):
+                with st.spinner("Explaining..."):
+                    try:
+                        deep = explain_question(
+                            question["question"],
+                            question["options"],
+                            question["options"][correct],
+                            quiz["topic"],
+                        )
+                        quiz["deep"][str(index)] = deep
+                    except RuntimeError as exc:
+                        st.error(str(exc))
+            if deep:
+                with st.container(border=True):
+                    st.markdown(deep)
+
+            label = "See results" if index == total - 1 else "Next question"
+            if st.button(label, type="primary", key=f"next_{index}"):
+                quiz["index"] += 1
+                quiz["revealed"] = False
+                st.rerun()
+
+
+def render_quiz_results(quiz):
+    total = len(quiz["questions"])
+    correct = sum(1 for q, a in zip(quiz["questions"], quiz["answers"]) if a == q["answer_index"])
+    percent = round(correct / total * 100)
+
+    if not quiz["recorded"]:
+        st.session_state.scores.append({
+            "Topic": quiz["topic"],
+            "Difficulty": quiz["difficulty"],
+            "Score": f"{correct}/{total}",
+            "When": now_pkt(),
+        })
+        quiz["recorded"] = True
+        st.toast("Quiz score saved", icon="💾")
+
+    if percent >= 80:
+        message = "Excellent work!"
+    elif percent >= 50:
+        message = "Good effort. Review the mistakes below."
+    else:
+        message = "Keep practising. Review the explanations below."
+
+    st.markdown(
+        f'<div class="card" style="text-align:center">'
+        f'<div class="score-value">{correct}/{total}</div>'
+        f"<div>{percent}% | {message}</div></div>",
+        unsafe_allow_html=True,
+    )
+    st.progress(correct / total)
+
+    wrong = [
+        (number, q, a)
+        for number, (q, a) in enumerate(zip(quiz["questions"], quiz["answers"]), start=1)
+        if a != q["answer_index"]
+    ]
+    if wrong:
+        with st.expander("Review wrong answers", expanded=True):
+            for number, q, a in wrong:
+                st.markdown(f"**Q{number}. {q['question']}**")
+                st.markdown(f"- Your answer: {q['options'][a]}")
+                st.markdown(f"- Correct answer: {q['options'][q['answer_index']]}")
+                st.caption(q["explanation"])
+                st.divider()
+    else:
+        st.success("Perfect score. Nothing to review!")
+
+    if st.button("Start a new quiz", type="primary"):
+        st.session_state.quiz = None
+        st.rerun()
+
+
+def render_quiz():
+    render_header("Quiz mode", "Test yourself with multiple-choice questions and instant feedback.")
+
+    with st.form("quiz_setup"):
+        topic = st.text_input(
+            "Quiz topic",
+            value=st.session_state.active_topic,
+            placeholder="e.g. Photosynthesis",
+            max_chars=100,
+        )
+        col_diff, col_count = st.columns(2)
+        difficulty = col_diff.selectbox("Difficulty", DIFFICULTIES, index=1)
+        count = col_count.slider("Number of questions", min_value=5, max_value=10, value=5)
+        start = st.form_submit_button("Generate quiz", type="primary")
+
+    if start:
+        if not topic.strip():
+            st.warning("Please enter a topic for the quiz.")
+        else:
+            with st.spinner("Writing questions..."):
+                try:
+                    questions = generate_quiz(topic.strip(), difficulty, count)
+                except RuntimeError as exc:
+                    st.error(str(exc))
+                else:
+                    st.session_state.quiz = {
+                        "topic": topic.strip(),
+                        "difficulty": difficulty,
+                        "questions": questions,
+                        "index": 0,
+                        "answers": [],
+                        "revealed": False,
+                        "recorded": False,
+                        "deep": {},
+                    }
+                    st.toast(f"Quiz ready: {len(questions)} questions", icon="📝")
+
+    quiz = st.session_state.quiz
+    if not quiz:
+        render_empty("Enter a topic and generate a quiz to begin.")
+        return
+    if quiz["index"] >= len(quiz["questions"]):
+        render_quiz_results(quiz)
+    else:
+        render_question(quiz)
+
+
+# ----------------------------------------------------------------------------
+# Page: History
+# ----------------------------------------------------------------------------
+def render_history():
+    render_header("History", "Your recent topics and quiz scores in this session.")
+
+    if not st.session_state.history and not st.session_state.scores:
+        render_empty("Nothing yet. Explore a topic or finish a quiz and it will appear here.")
+        return
+
+    st.subheader("Recent topics")
+    if st.session_state.history:
+        st.dataframe(list(reversed(st.session_state.history)), hide_index=True)
+    else:
+        st.caption("No topics explored yet.")
+
+    st.subheader("Quiz scores")
+    if st.session_state.scores:
+        st.dataframe(list(reversed(st.session_state.scores)), hide_index=True)
+    else:
+        st.caption("No quizzes completed yet.")
+
+    if st.button("Clear history"):
+        st.session_state.history = []
+        st.session_state.scores = []
+        st.toast("History cleared", icon="🧹")
+        st.rerun()
+
+
+# ----------------------------------------------------------------------------
+# App shell
+# ----------------------------------------------------------------------------
+def main():
+    init_state()
+
+    with st.sidebar:
+        st.markdown("## 🎓 EdTech")
+        page = st.radio(
+            "Navigation",
+            ["Learn", "Summarize", "Quiz", "History"],
+            label_visibility="collapsed",
+        )
+        dark = st.toggle("🌙 Dark mode", value=False)
+        if not get_secret("GROQ_API_KEY"):
+            st.warning("GROQ_API_KEY is not set. Add it in your app secrets.")
+        st.caption("Powered by Groq and OpenAI open-weight models.")
+
+    inject_css(dark)
+
+    if page == "Learn":
+        render_learn()
+    elif page == "Summarize":
+        render_summarize()
+    elif page == "Quiz":
+        render_quiz()
+    else:
+        render_history()
+
+
+main()
