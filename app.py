@@ -1158,6 +1158,7 @@ def main():
 
     with st.sidebar:
         st.markdown("## 🎓 EdTech")
+        st.caption("Build: v3")
         page = st.radio(
             "Navigation",
             ["Learn", "Summarize", "Quiz", "History"],
