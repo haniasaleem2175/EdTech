@@ -99,8 +99,13 @@ input, textarea { background: var(--card) !important; color: var(--text) !import
     border: 2px dashed var(--border); border-radius: 16px; padding: 1.5rem;
     text-align: center; color: var(--muted);
 }
-.stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"] {
-    background: var(--accent); border: none; border-radius: 10px; color: #FFFFFF;
+.stButton > button[kind="primary"], .stFormSubmitButton > button[kind="primary"],
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] {
+    background: var(--accent) !important; border: none !important; border-radius: 10px !important;
+    color: #FFFFFF !important;
+}
+[data-testid="stBaseButton-primary"]:disabled, [data-testid="stBaseButton-primaryFormSubmit"]:disabled {
+    opacity: 0.5;
 }
 
 /* Flip flashcards: hover (or keyboard focus) turns the card over */
