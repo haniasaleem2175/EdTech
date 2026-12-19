@@ -38,6 +38,14 @@ LANGUAGES = {
 }
 MAX_INPUT_CHARS = 12000
 CHAT_CONTEXT_MESSAGES = 8  # how many recent follow-up messages the tutor remembers
+CHECK_ROUNDS = 5  # how many questions the tutor asks in "Tutor Quiz"
+SUGGESTED_TOPICS = ["Photosynthesis", "Machine Learning", "Newton's Laws", "Blockchain"]
+FEATURES = [
+    ("📖", "Explain", "Clear, structured lessons at your level"),
+    ("💬", "Ask follow-ups", "Chat with your tutor about anything unclear"),
+    ("🎯", "Tutor quiz", "The tutor asks YOU questions and checks your answers"),
+    ("🔊", "Listen", "Audio of every lesson in 7 languages"),
+]
 PKT = timezone(timedelta(hours=5))  # Asia/Karachi (UTC+05:00)
 
 LIGHT_THEME = {
@@ -124,6 +132,63 @@ input, textarea { background: var(--card) !important; color: var(--text) !import
 .flip-back {
     background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #FFFFFF;
     transform: rotateY(180deg); font-weight: 500;
+}
+
+/* ---------- Extra UI polish ---------- */
+.stButton > button, .stFormSubmitButton > button { border-radius: 10px; font-weight: 600; }
+[data-testid="stBaseButton-primary"], [data-testid="stBaseButton-primaryFormSubmit"] {
+    background: linear-gradient(135deg, var(--accent), var(--accent2)) !important;
+}
+.hero-chips { margin-top: 0.8rem; display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.chip {
+    display: inline-block; padding: 0.25rem 0.8rem; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.2); color: #FFFFFF !important; font-size: 0.8rem; font-weight: 600;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+}
+.feature-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.9rem; margin: 0.4rem 0 1.2rem 0; }
+.feature {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 1.1rem;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.06); transition: transform 0.2s ease, box-shadow 0.2s ease;
+    animation: fadeSlideUp 0.45s ease-out both;
+}
+.feature:hover { transform: translateY(-4px); box-shadow: 0 12px 26px rgba(79, 70, 229, 0.18); }
+.feature .icon { font-size: 1.8rem; }
+.feature h4 { margin: 0.4rem 0 0.2rem 0; color: var(--text); }
+.feature p { margin: 0; color: var(--muted) !important; font-size: 0.9rem; }
+.stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; margin: 0.8rem 0; }
+.stat {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+    padding: 0.5rem 0.2rem; text-align: center;
+}
+.stat b { display: block; font-size: 1.3rem; color: var(--accent); }
+.stat span { font-size: 0.7rem; color: var(--muted); }
+.steps { display: flex; gap: 0.5rem; align-items: center; margin: 0.4rem 0 1rem 0; flex-wrap: wrap; }
+.step {
+    width: 2rem; height: 2rem; border-radius: 50%; display: flex; align-items: center; justify-content: center;
+    font-weight: 700; font-size: 0.85rem; background: var(--card); border: 2px solid var(--border); color: var(--muted);
+}
+.step.done { background: var(--accent); border-color: var(--accent); color: #FFFFFF; }
+.step.current { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 4px rgba(79, 70, 229, 0.18); }
+.intro-card {
+    background: var(--card); border: 1px solid var(--border); border-left: 5px solid var(--accent);
+    border-radius: 16px; padding: 1.1rem 1.3rem; margin-bottom: 1rem;
+}
+.intro-card h3 { margin: 0 0 0.3rem 0; }
+.intro-card p { margin: 0; color: var(--muted) !important; }
+
+/* Pill-style tabs */
+.stTabs [data-baseweb="tab-list"] { gap: 6px; flex-wrap: wrap; border-bottom: none; }
+.stTabs [data-baseweb="tab"] {
+    border-radius: 999px; padding: 0.35rem 1rem; background: var(--card); border: 1px solid var(--border);
+}
+.stTabs [aria-selected="true"] { background: var(--accent); border-color: var(--accent); }
+.stTabs [aria-selected="true"] p { color: #FFFFFF !important; }
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"] { display: none; }
+
+/* Chat bubbles */
+[data-testid="stChatMessage"] {
+    background: var(--card); border: 1px solid var(--border); border-radius: 16px;
+    padding: 0.8rem 1rem; margin-bottom: 0.6rem; box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
 }
 
 /* ---------- Animations ---------- */
@@ -230,6 +295,9 @@ def init_state():
         "history": [],
         "scores": [],
         "quiz": None,
+        "check_chat": [],
+        "check_round": 0,
+        "check_done": False,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -245,8 +313,13 @@ def add_history(topic, level):
 
 
 def render_header(title, subtitle):
+    chips = "".join(
+        f'<span class="chip">{label}</span>'
+        for label in ("AI tutor", "Follow-up chat", "Tutor quiz", "Videos", "Audio")
+    )
     st.markdown(
-        f'<div class="hero"><h1>{html.escape(title)}</h1><p>{html.escape(subtitle)}</p></div>',
+        f'<div class="hero"><h1>{html.escape(title)}</h1><p>{html.escape(subtitle)}</p>'
+        f'<div class="hero-chips">{chips}</div></div>',
         unsafe_allow_html=True,
     )
 
@@ -538,6 +611,79 @@ def explain_question(question, options, correct_option, topic):
     return call_llm(TUTOR_SYSTEM, user, temperature=0.4, max_tokens=500)
 
 
+CHECK_SYSTEM = (
+    "You are a friendly Socratic tutor testing a student on a lesson they just read. "
+    "Ask exactly ONE question per message. Questions must be short, clear, and answerable in 1-3 sentences. "
+    "When the student answers, begin with a verdict emoji (✅ correct, 🟡 partly correct, ❌ not correct), "
+    "explain the gap in 1-2 sentences, then follow your current instruction. "
+    "Never reveal the answer to a question you just asked unless the student has already answered it. "
+    "Use Markdown. Keep each message under 130 words."
+)
+
+
+def tutor_check_step(directive):
+    """Ask the model for the tutor's next message in the 'Tutor Quiz' conversation."""
+    system = (
+        f"{CHECK_SYSTEM}\n\nTOPIC: {st.session_state.active_topic}\nLEVEL: {st.session_state.active_level}\n\n"
+        f"LESSON:\n{st.session_state.explanation[:MAX_INPUT_CHARS]}\n\nCURRENT INSTRUCTION: {directive}"
+    )
+    messages = [{"role": "system", "content": system}] + st.session_state.check_chat[-12:]
+    if messages[-1]["role"] != "user":
+        messages.append({"role": "user", "content": "Please begin."})
+    return call_llm_messages(messages, temperature=0.5, max_tokens=500)
+
+
+def start_check():
+    st.session_state.check_chat = []
+    st.session_state.check_done = False
+    first = tutor_check_step(
+        f"Ask question 1 of {CHECK_ROUNDS}. Make it an easy question about the lesson. Do not give the answer."
+    )
+    st.session_state.check_chat = [{"role": "assistant", "content": first}]
+    st.session_state.check_round = 1
+
+
+def answer_check(text, hint=False):
+    """Send the student's answer (or a hint request) and get the tutor's feedback + next question."""
+    chat = st.session_state.check_chat
+    chat.append({"role": "user", "content": text})
+    round_now = st.session_state.check_round
+    finishing = False
+
+    if hint:
+        directive = (
+            "The student is stuck. Give a short hint that does NOT reveal the answer, "
+            "then repeat the current question in one line."
+        )
+    elif round_now >= CHECK_ROUNDS:
+        finishing = True
+        directive = (
+            "That was the final answer. Give brief feedback on it, then a short recap: what the student "
+            "understands well, and 2-3 bullet points to review. End with one encouraging sentence. "
+            "Do NOT ask another question."
+        )
+    else:
+        directive = (
+            f"Give brief feedback on the answer, then ask question {round_now + 1} of {CHECK_ROUNDS}: "
+            "ONE follow-up question that builds on the student's answer and goes slightly deeper."
+        )
+
+    try:
+        reply = tutor_check_step(directive)
+    except RuntimeError as exc:
+        chat.pop()  # let the student retry
+        st.error(str(exc))
+        return False
+
+    chat.append({"role": "assistant", "content": reply})
+    if finishing:
+        st.session_state.check_done = True
+        st.toast("Tutor quiz complete!", icon="🏁")
+    elif not hint:
+        st.session_state.check_round = round_now + 1
+    return True
+
+
 # ----------------------------------------------------------------------------
 # YouTube, PDF, text-to-speech
 # ----------------------------------------------------------------------------
@@ -665,6 +811,9 @@ def run_explanation(topic, level):
     st.session_state.videos = videos
     st.session_state.summary = ""
     st.session_state.chat = []  # new topic, new conversation
+    st.session_state.check_chat = []
+    st.session_state.check_round = 0
+    st.session_state.check_done = False
     st.session_state.suggestions = starters
     add_history(topic, level)
     st.toast("Explanation is ready", icon="✅")
@@ -836,6 +985,89 @@ def render_followup():
                 st.rerun()
 
 
+def render_landing():
+    """Welcome screen shown before the first topic."""
+    cards = "".join(
+        f'<div class="feature"><div class="icon">{icon}</div><h4>{html.escape(title)}</h4>'
+        f"<p>{html.escape(text)}</p></div>"
+        for icon, title, text in FEATURES
+    )
+    st.markdown(f'<div class="feature-grid">{cards}</div>', unsafe_allow_html=True)
+    st.markdown("**✨ Not sure where to start? Try one of these:**")
+    cols = st.columns(len(SUGGESTED_TOPICS))
+    for index, (col, topic) in enumerate(zip(cols, SUGGESTED_TOPICS)):
+        with col:
+            if st.button(topic, key=f"landing_{index}", use_container_width=True):
+                st.session_state.pending_topic = topic
+                st.rerun()
+
+
+def render_steps(current, total, all_done):
+    dots = []
+    for number in range(1, total + 1):
+        if all_done or number < current:
+            dots.append(f'<div class="step done">✓</div>')
+        elif number == current:
+            dots.append(f'<div class="step current">{number}</div>')
+        else:
+            dots.append(f'<div class="step">{number}</div>')
+    st.markdown(f'<div class="steps">{"".join(dots)}</div>', unsafe_allow_html=True)
+
+
+def render_check_understanding():
+    """Tutor Quiz: the model asks the student questions, grades answers and asks follow-ups."""
+    chat = st.session_state.check_chat
+
+    if not chat:
+        st.markdown(
+            '<div class="intro-card"><h3>🎯 Let the tutor quiz you</h3>'
+            f"<p>The tutor will ask you {CHECK_ROUNDS} questions about this topic, check each answer, "
+            "and ask smarter follow-up questions based on what you say.</p></div>",
+            unsafe_allow_html=True,
+        )
+        if st.button("Start tutor quiz", type="primary", key="check_start"):
+            with st.spinner("Tutor is preparing the first question..."):
+                try:
+                    start_check()
+                except RuntimeError as exc:
+                    st.error(str(exc))
+                    return
+            st.rerun()
+        return
+
+    render_steps(st.session_state.check_round, CHECK_ROUNDS, st.session_state.check_done)
+
+    for message in chat:
+        with st.chat_message(message["role"], avatar="🧑‍🏫" if message["role"] == "assistant" else "🧑‍🎓"):
+            st.markdown(message["content"])
+
+    if st.session_state.check_done:
+        st.success("🏁 You finished the tutor quiz. Review the recap above.")
+    else:
+        with st.form("check_form", clear_on_submit=True):
+            answer = st.text_area("Your answer", placeholder="Type your answer here...", max_chars=600, height=110)
+            sent = st.form_submit_button("Send answer", type="primary")
+        if sent:
+            if answer.strip():
+                with st.spinner("Tutor is checking your answer..."):
+                    ok = answer_check(answer.strip())
+                if ok:
+                    st.rerun()
+            else:
+                st.warning("Please type an answer first.")
+        if st.button("💡 Give me a hint", key="check_hint"):
+            with st.spinner("Thinking of a hint..."):
+                ok = answer_check("I'm stuck. Can I get a hint?", hint=True)
+            if ok:
+                st.rerun()
+
+    if st.button("🔄 Restart tutor quiz", key="check_restart"):
+        st.session_state.check_chat = []
+        st.session_state.check_round = 0
+        st.session_state.check_done = False
+        st.rerun()
+
+
 def render_learn():
     render_header("Learn anything", "Type a topic, choose your level, and get a clear, structured explanation.")
 
@@ -858,12 +1090,12 @@ def render_learn():
             st.warning("Please enter a topic first.")
 
     if not st.session_state.active_topic:
-        render_empty("Your explanation, learning tools, videos, summary and audio will appear here.")
+        render_landing()
         return
 
     current = st.session_state.active_topic
-    tab_explain, tab_terms, tab_cards, tab_videos, tab_summary, tab_audio = st.tabs(
-        ["📖 Explanation", "🧠 Key Terms", "🃏 Flashcards", "🎥 Videos", "📝 Summary", "🔊 Audio"]
+    tab_explain, tab_check, tab_terms, tab_cards, tab_videos, tab_summary, tab_audio = st.tabs(
+        ["📖 Explanation", "🎯 Tutor Quiz", "🧠 Key Terms", "🃏 Flashcards", "🎥 Videos", "📝 Summary", "🔊 Audio"]
     )
 
     with tab_explain:
@@ -894,6 +1126,8 @@ def render_learn():
         render_related_topics()
         render_followup()
 
+    with tab_check:
+        render_check_understanding()
     with tab_terms:
         render_key_terms()
     with tab_cards:
@@ -1163,7 +1397,6 @@ def main():
 
     with st.sidebar:
         st.markdown("## 🎓 EdTech")
-        st.caption("Build: v3")
         page = st.radio(
             "Navigation",
             ["Learn", "Summarize", "Quiz", "History"],
@@ -1172,6 +1405,14 @@ def main():
         dark = st.toggle("🌙 Dark mode", value=False)
         if not get_secret("GROQ_API_KEY"):
             st.warning("GROQ_API_KEY is not set. Add it in your app secrets.")
+        st.markdown(
+            '<div class="stat-grid">'
+            f'<div class="stat"><b>{len(st.session_state.history)}</b><span>Topics</span></div>'
+            f'<div class="stat"><b>{len(st.session_state.understood)}</b><span>Understood</span></div>'
+            f'<div class="stat"><b>{len(st.session_state.scores)}</b><span>Quizzes</span></div>'
+            "</div>",
+            unsafe_allow_html=True,
+        )
         st.caption("Powered by Groq and OpenAI open-weight models.")
 
     inject_css(dark)
