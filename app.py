@@ -1496,3 +1496,64 @@ def main():
 
 
 main()
+
+
+# ----------------------------------------------------------------------------
+# Mobile sidebar auto-close (added)
+# On phones, tapping Learn / Summarize / Quiz / History now closes the sidebar
+# automatically, so the new page is visible straight away.
+# ----------------------------------------------------------------------------
+_SIDEBAR_AUTOCLOSE_JS = """
+(function () {
+  var win = window.parent || window;       // works inside an iframe or directly in the page
+  var doc = win.document;
+  if (win.__edtechSidebarAutoClose) { return; }   // install only once
+  win.__edtechSidebarAutoClose = true;
+
+  function sidebarIsOpen() {
+    var sb = doc.querySelector('section[data-testid="stSidebar"]');
+    return !!sb && sb.getAttribute('aria-expanded') !== 'false';
+  }
+
+  function closeSidebar() {
+    if (!sidebarIsOpen()) { return; }
+    var holder = doc.querySelector('[data-testid="stSidebarCollapseButton"]');
+    if (!holder) { return; }
+    var btn = holder.tagName === 'BUTTON' ? holder : holder.querySelector('button');
+    if (btn) { btn.click(); }
+  }
+
+  // One listener on the whole page, so it keeps working after every Streamlit rerun.
+  doc.addEventListener('click', function (event) {
+    var option = event.target.closest(
+      'section[data-testid="stSidebar"] [data-testid="stRadio"] label'
+    );
+    if (!option || win.innerWidth > 768) { return; }   // phones / small screens only
+    setTimeout(closeSidebar, 250);
+    setTimeout(closeSidebar, 900);                       // retry once if the page was still reloading
+  }, true);
+})();
+"""
+
+
+def _install_sidebar_autoclose():
+    """Run the script with whichever Streamlit API this version supports (newest first)."""
+    try:  # newest Streamlit: run JavaScript directly in the page
+        st.html(f"<script>{_SIDEBAR_AUTOCLOSE_JS}</script>", unsafe_allow_javascript=True)
+        return
+    except Exception:
+        pass
+    page = f"<script>{_SIDEBAR_AUTOCLOSE_JS}</script>"
+    try:  # newer Streamlit: iframe element
+        st.iframe(page, height=1)
+        return
+    except Exception:
+        pass
+    try:  # older Streamlit: components iframe
+        import streamlit.components.v1 as _components
+        _components.html(page, height=0)
+    except Exception:
+        pass  # auto-close is a nicety; never break the app because of it
+
+
+_install_sidebar_autoclose()
