@@ -259,6 +259,55 @@ input, textarea { background: var(--card) !important; color: var(--text) !import
 
 
 # ----------------------------------------------------------------------------
+# Follow-up area colors (added): light mode = black text on white,
+# dark mode = white text on black. Scoped to the "Ask a follow-up" section only.
+# ----------------------------------------------------------------------------
+LIGHT_THEME.update({"fu_bg": "#FFFFFF", "fu_text": "#000000"})
+DARK_THEME.update({"fu_bg": "#000000", "fu_text": "#FFFFFF"})
+
+BASE_CSS += """
+/* ---------- Follow-up area: readable black-on-white / white-on-black ---------- */
+/* Form box (question input + labels) */
+.st-key-followup_form {
+    background: var(--fu_bg) !important; border: 1px solid var(--border) !important;
+    border-radius: 16px; padding: 1rem;
+}
+.st-key-followup_form label, .st-key-followup_form label p, .st-key-followup_form p {
+    color: var(--fu_text) !important;
+}
+.st-key-followup_form input {
+    background: var(--fu_bg) !important; color: var(--fu_text) !important;
+    border: 1px solid var(--border) !important;
+}
+.st-key-followup_form input::placeholder { color: var(--fu_text) !important; opacity: 0.55; }
+
+/* Chat bubbles inside the follow-up tab (the Tutor Quiz keeps its own style) */
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] {
+    background: var(--fu_bg) !important; border: 1px solid var(--border) !important;
+}
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] p,
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] li,
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] span,
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] strong,
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] em,
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] h1,
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] h2,
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] h3,
+[data-baseweb="tab-panel"]:has(.st-key-followup_form) [data-testid="stChatMessage"] h4 {
+    color: var(--fu_text) !important;
+}
+
+/* Quick-help buttons, suggested questions and "Clear conversation" */
+[class*="st-key-quick_"] button, [class*="st-key-sugg_"] button, .st-key-clear_chat button {
+    background: var(--fu_bg) !important; border: 1px solid var(--border) !important;
+}
+[class*="st-key-quick_"] button p, [class*="st-key-sugg_"] button p, .st-key-clear_chat button p {
+    color: var(--fu_text) !important;
+}
+"""
+
+
+# ----------------------------------------------------------------------------
 # Helpers: secrets, theme, state
 # ----------------------------------------------------------------------------
 def get_secret(name, default=None):
