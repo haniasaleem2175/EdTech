@@ -1557,3 +1557,186 @@ def _install_sidebar_autoclose():
 
 
 _install_sidebar_autoclose()
+
+
+# ----------------------------------------------------------------------------
+# Keep scroll position after asking a question (added)
+# Asking a follow-up (or answering the Tutor Quiz) reruns the page, which made
+# it jump back to the top. This remembers where you were and puts you back there.
+# ----------------------------------------------------------------------------
+_KEEP_SCROLL_JS = """
+(function () {
+  var win = window.parent || window;
+  var doc = win.document;
+  if (win.__edtechKeepScroll) { return; }          // install only once
+  win.__edtechKeepScroll = true;
+
+  var WATCH = '[class*="st-key-quick_"], [class*="st-key-sugg_"], [class*="st-key-followup_form"], ' +
+              '[class*="st-key-clear_chat"], [class*="st-key-check_"]';
+  var token = 0, userMoved = false;
+
+  function scroller(from) {            // the element that actually scrolls (not always the window)
+    for (var el = from; el && el !== doc.body; el = el.parentElement) {
+      var cs = win.getComputedStyle(el);
+      if ((cs.overflowY === 'auto' || cs.overflowY === 'scroll') && el.scrollHeight > el.clientHeight) { return el; }
+    }
+    return doc.scrollingElement || doc.documentElement;
+  }
+
+  function appRunning() {
+    var app = doc.querySelector('[data-testid="stApp"]');
+    return (app && app.getAttribute('data-test-script-state') === 'running') ||
+           !!doc.querySelector('[data-testid="stStatusWidget"]') ||
+           !!doc.querySelector('[data-testid="stSpinner"]');
+  }
+
+  function keepPosition(target) {
+    var el = scroller(target), top = el.scrollTop, start = Date.now(), calmSince = null;
+    var mine = ++token;
+    userMoved = false;
+    var timer = setInterval(function () {
+      if (mine !== token || userMoved || Date.now() - start > 120000) { clearInterval(timer); return; }
+      if (Math.abs(el.scrollTop - top) > 30) { el.scrollTop = top; }     // jumped away: go back
+      if (!appRunning() && Date.now() - start > 1500) {
+        calmSince = calmSince || Date.now();
+        if (Date.now() - calmSince > 1000) { clearInterval(timer); }     // finished and stable
+      } else { calmSince = null; }
+    }, 80);
+  }
+
+  function onAction(event) {
+    var hit = event.target.closest && event.target.closest(WATCH);
+    if (!hit) { return; }
+    if (event.type === 'keydown' && !(event.key === 'Enter' && event.target.tagName === 'INPUT')) { return; }
+    if (event.type === 'click' && !event.target.closest('button')) { return; }
+    keepPosition(event.target);
+  }
+
+  doc.addEventListener('click', onAction, true);
+  doc.addEventListener('keydown', onAction, true);
+  // If the reader scrolls on purpose, stop interfering.
+  ['wheel', 'touchmove'].forEach(function (name) {
+    doc.addEventListener(name, function () { userMoved = true; }, { passive: true, capture: true });
+  });
+})();
+"""
+
+
+def _install_keep_scroll():
+    """Run the script with whichever Streamlit API this version supports (newest first)."""
+    page = f"<script>{_KEEP_SCROLL_JS}</script>"
+    try:  # newest Streamlit: run JavaScript directly in the page
+        st.html(page, unsafe_allow_javascript=True)
+        return
+    except Exception:
+        pass
+    try:  # newer Streamlit: iframe element
+        st.iframe(page, height=1)
+        return
+    except Exception:
+        pass
+    try:  # older Streamlit: components iframe
+        import streamlit.components.v1 as _components
+        _components.html(page, height=0)
+    except Exception:
+        pass  # scroll keeping is a nicety; never break the app because of it
+
+
+_install_keep_scroll()
+
+
+# ----------------------------------------------------------------------------
+# Keep scroll position (added)
+# When you click "Ask", a quick-help button, a suggested question, etc., the page
+# reloads and used to jump back to the top. This remembers where you were and
+# puts you back there once the reply has loaded.
+# ----------------------------------------------------------------------------
+_KEEP_SCROLL_JS = """
+(function () {
+  var win = window.parent || window;
+  var doc = win.document;
+  if (win.__edtechKeepScroll) { return; }          // install only once
+  win.__edtechKeepScroll = true;
+
+  var pending = null, timer = null, startedAt = 0;
+
+  function scroller() {
+    var list = [
+      doc.querySelector('[data-testid="stMain"]'),
+      doc.querySelector('section.main'),
+      doc.querySelector('[data-testid="stAppViewContainer"]'),
+      doc.scrollingElement
+    ];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] && list[i].scrollHeight > list[i].clientHeight + 5) { return list[i]; }
+    }
+    return list[0] || doc.scrollingElement;
+  }
+
+  function stop() { clearInterval(timer); timer = null; pending = null; }
+
+  function appIsRunning() {
+    return !!doc.querySelector('[data-testid="stStatusWidget"]');
+  }
+
+  function remember() {
+    var s = scroller();
+    if (!s || s.scrollTop < 80) { stop(); return; }   // already near the top: nothing to keep
+    pending = s.scrollTop;
+    startedAt = Date.now();
+    clearInterval(timer);
+    timer = setInterval(function () {
+      var el = scroller();
+      var elapsed = Date.now() - startedAt;
+      if (!el || pending === null || elapsed > 60000) { stop(); return; }
+      var maxScroll = el.scrollHeight - el.clientHeight;
+      if (el.scrollTop < pending - 40 && maxScroll >= pending) { el.scrollTop = pending; }
+      if (elapsed > 2500 && !appIsRunning()) {          // reply finished loading
+        if (el.scrollTop < pending - 40 && maxScroll >= pending) { el.scrollTop = pending; }
+        stop();
+      }
+    }, 100);
+  }
+
+  // Remember the position when a button is clicked (not in the sidebar, not on tabs).
+  doc.addEventListener('click', function (e) {
+    var t = e.target;
+    if (!t.closest || t.closest('section[data-testid="stSidebar"]') || t.closest('[role="tab"]')) { return; }
+    if (t.closest('button')) { remember(); }
+  }, true);
+
+  // Enter inside a form, or Ctrl+Enter in a text box, also submits.
+  doc.addEventListener('keydown', function (e) {
+    if (e.key !== 'Enter') { return; }
+    var t = e.target;
+    if (t.closest && (e.ctrlKey || e.metaKey || t.closest('form'))) { remember(); }
+  }, true);
+
+  // If you scroll yourself while waiting, never fight you.
+  doc.addEventListener('wheel', stop, { passive: true, capture: true });
+  doc.addEventListener('touchmove', stop, { passive: true, capture: true });
+})();
+"""
+
+
+def _install_keep_scroll():
+    """Run the script with whichever Streamlit API this version supports (newest first)."""
+    page = f"<script>{_KEEP_SCROLL_JS}</script>"
+    try:  # newest Streamlit: run JavaScript directly in the page
+        st.html(page, unsafe_allow_javascript=True)
+        return
+    except Exception:
+        pass
+    try:  # newer Streamlit: iframe element
+        st.iframe(page, height=1)
+        return
+    except Exception:
+        pass
+    try:  # older Streamlit: components iframe
+        import streamlit.components.v1 as _components
+        _components.html(page, height=0)
+    except Exception:
+        pass  # a nicety only; never break the app because of it
+
+
+_install_keep_scroll()
