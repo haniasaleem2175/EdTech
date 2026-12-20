@@ -308,6 +308,25 @@ BASE_CSS += """
 
 
 # ----------------------------------------------------------------------------
+# "Learn next" buttons (added): same readable colors as the follow-up area
+# (light mode = black text on white, dark mode = white text on black).
+# ----------------------------------------------------------------------------
+BASE_CSS += """
+/* ---------- Learn next buttons ---------- */
+[class*="st-key-related_"] button {
+    background: var(--fu_bg) !important; border: 1px solid var(--border) !important;
+}
+[class*="st-key-related_"] button p, [class*="st-key-related_"] button span,
+[class*="st-key-related_"] button div {
+    color: var(--fu_text) !important;
+}
+[class*="st-key-related_"] button:hover, [class*="st-key-related_"] button:focus {
+    background: var(--fu_bg) !important; border-color: var(--accent) !important;
+}
+"""
+
+
+# ----------------------------------------------------------------------------
 # Helpers: secrets, theme, state
 # ----------------------------------------------------------------------------
 def get_secret(name, default=None):
