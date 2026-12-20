@@ -1647,18 +1647,22 @@ _install_keep_scroll()
 
 # ----------------------------------------------------------------------------
 # Keep scroll position (added)
-# When you click "Ask", a quick-help button, a suggested question, etc., the page
-# reloads and used to jump back to the top. This remembers where you were and
-# puts you back there once the reply has loaded.
+# When you ask a question (Ask, quick buttons, suggested questions, Tutor Quiz
+# answers ...) the page reloads and could jump back to the top. This watches for
+# a sudden jump to the top that YOU did not cause by scrolling, and puts the
+# page back exactly where you were. Scrolling by hand always works normally.
 # ----------------------------------------------------------------------------
 _KEEP_SCROLL_JS = """
 (function () {
   var win = window.parent || window;
   var doc = win.document;
-  if (win.__edtechKeepScroll) { return; }          // install only once
-  win.__edtechKeepScroll = true;
+  if (win.__edtechKeepScroll2) { return; }            // install only once
+  win.__edtechKeepScroll2 = true;
 
-  var pending = null, timer = null, startedAt = 0;
+  var lastTop = 0;      // last scroll position we trust
+  var lastAction = 0;   // when you last clicked a button / submitted a question
+  var lastHand = 0;     // when you last scrolled by hand
+  var target = null, timer = null, calmSince = 0;
 
   function scroller() {
     var list = [
@@ -1673,48 +1677,79 @@ _KEEP_SCROLL_JS = """
     return list[0] || doc.scrollingElement;
   }
 
-  function stop() { clearInterval(timer); timer = null; pending = null; }
-
-  function appIsRunning() {
-    return !!doc.querySelector('[data-testid="stStatusWidget"]');
+  function busy() {   // true while Streamlit is running the script
+    return !!doc.querySelector('[data-testid="stStatusWidget"], [data-stale="true"]');
   }
 
-  function remember() {
-    var s = scroller();
-    if (!s || s.scrollTop < 80) { stop(); return; }   // already near the top: nothing to keep
-    pending = s.scrollTop;
-    startedAt = Date.now();
-    clearInterval(timer);
+  function stopRestore() {
+    clearInterval(timer); timer = null; target = null;
+    var el = scroller(); if (el) { lastTop = el.scrollTop; }
+  }
+
+  // Keep trying to go back while the page is reloading (it may be too short for a moment).
+  function startRestore(pos) {
+    target = pos; calmSince = 0;
+    if (timer) { return; }
     timer = setInterval(function () {
       var el = scroller();
-      var elapsed = Date.now() - startedAt;
-      if (!el || pending === null || elapsed > 60000) { stop(); return; }
+      if (target === null || !el || Date.now() - lastHand < 700) { stopRestore(); return; }
       var maxScroll = el.scrollHeight - el.clientHeight;
-      if (el.scrollTop < pending - 40 && maxScroll >= pending) { el.scrollTop = pending; }
-      if (elapsed > 2500 && !appIsRunning()) {          // reply finished loading
-        if (el.scrollTop < pending - 40 && maxScroll >= pending) { el.scrollTop = pending; }
-        stop();
+      if (el.scrollTop < target - 40 && maxScroll >= target) { el.scrollTop = target; }
+      if (busy()) { calmSince = 0; }
+      else {
+        if (!calmSince) { calmSince = Date.now(); }
+        if (Date.now() - calmSince > 1500) { stopRestore(); }   // reload finished
       }
     }, 100);
   }
 
-  // Remember the position when a button is clicked (not in the sidebar, not on tabs).
+  // A scroll event we did not cause by hand, jumping far up soon after a click = the page jumped.
+  doc.addEventListener('scroll', function (e) {
+    var el = scroller();
+    if (!el || (e.target !== el && e.target !== doc && e.target !== doc.scrollingElement)) { return; }
+    var top = el.scrollTop;
+    var byHand = Date.now() - lastHand < 700;
+    var afterAction = Date.now() - lastAction < 90000;
+    if (!byHand && afterAction && lastTop > 300 && top < lastTop - 300 && (top < 60 || busy())) {
+      startRestore(lastTop);
+      return;                                   // keep the good position
+    }
+    lastTop = top;
+  }, true);
+
+  function noteAction() {
+    var el = scroller();
+    if (el) { lastTop = el.scrollTop; lastAction = Date.now(); }
+  }
+
   doc.addEventListener('click', function (e) {
     var t = e.target;
-    if (!t.closest || t.closest('section[data-testid="stSidebar"]') || t.closest('[role="tab"]')) { return; }
-    if (t.closest('button')) { remember(); }
+    if (!t.closest) { return; }
+    if (t.closest('section[data-testid="stSidebar"]')) { lastAction = 0; stopRestore(); return; }   // changing page: top is right
+    if (t.closest('[role="tab"]')) { return; }
+    if (t.closest('[class*="st-key-related_"], [class*="st-key-landing_"], [class*="st-key-FormSubmitter-learn_form"]')) {
+      lastAction = 0; stopRestore(); return;                                                        // new topic: top is right
+    }
+    if (t.closest('button')) { noteAction(); }
   }, true);
 
-  // Enter inside a form, or Ctrl+Enter in a text box, also submits.
   doc.addEventListener('keydown', function (e) {
-    if (e.key !== 'Enter') { return; }
     var t = e.target;
-    if (t.closest && (e.ctrlKey || e.metaKey || t.closest('form'))) { remember(); }
+    if (e.key === 'Enter' && t.closest && (e.ctrlKey || e.metaKey || t.closest('form'))) {
+      if (!t.closest('[class*="st-key-learn_form"]')) { noteAction(); }
+    }
+    if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].indexOf(e.key) > -1 &&
+        !/INPUT|TEXTAREA|SELECT/.test((t && t.tagName) || '')) { lastHand = Date.now(); }
   }, true);
 
-  // If you scroll yourself while waiting, never fight you.
-  doc.addEventListener('wheel', stop, { passive: true, capture: true });
-  doc.addEventListener('touchmove', stop, { passive: true, capture: true });
+  // Anything the user does to scroll by hand is never fought.
+  function byHand() { lastHand = Date.now(); }
+  doc.addEventListener('wheel', byHand, { passive: true, capture: true });
+  doc.addEventListener('touchmove', byHand, { passive: true, capture: true });
+  doc.addEventListener('mousedown', function (e) {
+    var el = scroller();
+    if (e.target === el || e.target === doc.documentElement) { byHand(); }   // dragging the scrollbar
+  }, true);
 })();
 """
 
